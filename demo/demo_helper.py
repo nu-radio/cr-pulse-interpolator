@@ -36,8 +36,7 @@ def get_crosscorrelation(test_signal, orig_signal, upsampling_factor=10):
     """
     Get normalized cross-correlation between 'test_signal' and 'orig_signal', returned as 'CC_zeroshift'.
     Also returns: normalized cross-correlation optimized over time shift between the two signals;
-    time difference for which the cross-correlation is maximal;
-    relative energy difference
+    time difference for which the cross-correlation is maximal.
 
     Parameters
     ----------
@@ -67,13 +66,26 @@ def get_crosscorrelation(test_signal, orig_signal, upsampling_factor=10):
 
     delta_t = 0.1 * (1.0 / upsampling_factor) * (np.argmax(crosscorr) - np.argmax(autocorr)) # 0.1 ns per sample in original signal
 
-    # so delta_t is given in ns
+    return (CC_zeroshift, CC_optimized_timeshift, delta_t)
 
-    orig_energy = np.sum(orig_signal_upsampled**2)
-    test_energy = np.sum(test_signal_upsampled**2)
-    energy_rel_diff = (test_energy - orig_energy) / orig_energy
+def get_fluence_error(test_signal, orig_signal):
+    """
+    Calculate relative fluence error: (fluence_test - fluence_orig) / fluence_orig
 
-    return (CC_zeroshift, CC_optimized_timeshift, delta_t, energy_rel_diff)
+    Parameters
+    ----------
+    test_signal : time series, 1D array
+    orig_signal : time series, 1D array
+
+    Returns
+    -------
+    fluence_error : relative fluence difference as a fraction
+    """
+    orig_energy = np.sum(orig_signal**2)
+    test_energy = np.sum(test_signal**2)
+    fluence_error = (test_energy - orig_energy) / orig_energy
+
+    return fluence_error
 
 
 
@@ -100,7 +112,7 @@ def plot_pulse_and_spectrum(orig_time_axis, orig_pulse, interpolated_time_axis, 
     radius = np.sqrt(x**2 + y**2)
     freqs = get_freq_axis(orig_pulse)
 
-    (CC_zeroshift, CC_optimized_timeshift, delta_t, energy_rel_diff) = get_crosscorrelation(orig_pulse, interpolated_pulse)
+    (CC_zeroshift, CC_optimized_timeshift, delta_t) = get_crosscorrelation(orig_pulse, interpolated_pulse)
 
     fig, ax = plt.subplots(figsize=(10.67, 4), nrows=1, ncols=2)
     ax1, ax2 = ax[0], ax[1]

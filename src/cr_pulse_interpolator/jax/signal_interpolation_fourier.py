@@ -99,6 +99,7 @@ class interp2d_signal:
         lowfreq_phase: float = 30.0,  # in MHz
         highfreq_phase: float = 80.0,  # in MHz,
         upsample_factor: int = 5,
+        pulse_centered : bool = True
     ) -> None:
         """
         Initialize all the interpolators that will be used for signal interpolation.
@@ -140,6 +141,7 @@ class interp2d_signal:
         self.upsample_factor = upsample_factor
 
         self.ordered_indices = ordered_indices  # store the ordering indices in shape (Nphi, Nrad)
+        self._pulse_centered = pulse_centered
 
         # store the other shapes too
         self.Nants = Nants
@@ -405,7 +407,14 @@ class interp2d_signal:
         Nsamples = signals.shape[1]
         all_antennas_spectrum = jnp.fft.rfft(signals, axis=1)
         abs_spectrum = jnp.abs(all_antennas_spectrum)
-        phasespectrum = jnp.angle(all_antennas_spectrum)
+
+        # here we need to add some strategies incase the amplitude spectrum is very small
+        
+        phasespectrum = jnp.where(
+            abs_spectrum > 1e-20, # the minimum here is adhoc, should be thought out better
+            jnp.angle(jnp.where(abs_spectrum > 1e-20, all_antennas_spectrum, 1.0)),
+            0.0
+        )
         unwrapped_phases = jnp.unwrap(phasespectrum, axis=1, discont=0.7 * jnp.pi)
 
         freqs = jnp.fft.rfftfreq(Nsamples, d=self.sampling_period)  # in Hz
@@ -641,22 +650,6 @@ class interp2d_signal:
             self.ordered_indices,
         )  # extend dimension to have (Nant, Nfreq, Npol)
 
-        phase_spectrum -= (
-            2
-            * jnp.pi
-            * (self.freqs[None, :, None] * 1.0e6)
-            * pulse_timings_q[:, None, None]
-        )
-        # center the traces too
-        center_pulse_dt = self.sampling_period * (self.trace_length // 2)
-        phase_spectrum -= (
-            2 * jnp.pi * (self.freqs[None, :, None] * 1.0e6) * center_pulse_dt
-        )
-        phase_spectrum += const_phases_q
-
-        # wrap the phase spectrum
-        phase_spectrum = self.phase_wrap(phase_spectrum)
-
         # start times
         if self.start_times is not None:
             start_times_q = _eval_interp2d(
@@ -670,7 +663,25 @@ class interp2d_signal:
             )
         else:
             start_times_q = jnp.zeros_like(pulse_timings_q)
-        start_times_q = start_times_q - center_pulse_dt
+
+        phase_spectrum = phase_spectrum - (
+            2
+            * jnp.pi
+            * (self.freqs[None, :, None] * 1.0e6)
+            * pulse_timings_q[:, None, None]
+        )
+        if self._pulse_centered:
+            # center the traces too
+            center_pulse_dt = self.sampling_period * (self.trace_length // 2)
+            phase_spectrum = phase_spectrum - (
+                2 * jnp.pi * (self.freqs[None, :, None] * 1.0e6) * center_pulse_dt
+            )
+            start_times_q = start_times_q - center_pulse_dt
+
+        phase_spectrum = phase_spectrum + const_phases_q
+
+        # wrap the phase spectrum
+        phase_spectrum = self.phase_wrap(phase_spectrum)
 
         # set negative absolute values to zero
         freq_mask = (self.freqs < self.lowfreq) | (

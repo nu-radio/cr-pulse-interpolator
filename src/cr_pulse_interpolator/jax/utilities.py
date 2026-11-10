@@ -4,17 +4,27 @@ import jax.numpy as jnp
 import numpy as np
 from typing import Any, Type, Union
 import interpax
+# from jax_radio_tools import cubic_spline
 from functools import partial
 
 def linear_interp(x, xp, fp):   
     return interpax.interp1d(xq=x, f=fp, x=xp, method='linear', extrap=True)
 
-def cubic_interp(x, xp, fp):
+# def cubic_interp1d(x, xp, fp):
+#     # return interpax.interp1d(xq=x, x=xp, f=fp, method='cubic2', extrap=(fp[0], fp[-1]))
+#     return cubic_spline.CubicSpline(xp, fp, bc_type='not-a-knot', extrapolate=True, fill_left=fp[0], fill_right=fp[-1])(x)
+
+# def cubic_interp1d_amplitude(x, xp, fp):
+#     # return interpax.interp1d(xq=x, x=xp, f=fp, method='cubic2', extrap=(fp[0], fp[-1]))
+#     return cubic_spline.CubicSpline(xp, fp, bc_type='not-a-knot', extrapolate=False, fill_left=fp[0], fill_right=0.0)(x)
+
+def cubic_interp_interpax(x, xp, fp):
     return interpax.interp1d(xq=x, f=fp, x=xp, method='cubic', extrap=True)
 
-def cubic_interp_amplitude(x, xp, fp):
+def cubic_interp_amplitude_interpax(x, xp, fp):
     return interpax.interp1d(xq=x, f=fp, x=xp, method='cubic', extrap=(fp[0], 0.0))
-    
+
+
 
 def batched_fourier_interp_1d(rad, rad_grid, fft_grid):
     """
@@ -41,7 +51,7 @@ def batched_fourier_interp_1d(rad, rad_grid, fft_grid):
     # Function to interpolate over angular arms
     def interp_fn(phi_idx):
         values = fft_grid[:,phi_idx]       # shape: (Ngrid,)
-        return jax.vmap(cubic_interp, in_axes=(0, None, None))(rad, rad_grid, values)  # → (Nant,)
+        return jax.vmap(cubic_interp_interpax, in_axes=(0, None, None))(rad, rad_grid, values)  # → (Nant,)
 
     # Vectorize over angular arms
     interp_vals = jax.vmap(lambda p: interp_fn(p))(jnp.arange(Nphi))  # shape: (Nrad, Nphi)
@@ -77,7 +87,7 @@ def batched_fourier_signal_interp(rad, rad_grid, fft_grid):
     # Function to interpolate over 1 slice and 1 freq
     def interp_fn(freq_idx, pol_idx, phi_idx):
         values = fft_grid[:,phi_idx, freq_idx, pol_idx]       # shape: (Ngrid,)
-        return jax.vmap(cubic_interp, in_axes=(0, None, None))(rad, rad_grid, values)  # → (Nant,)
+        return jax.vmap(cubic_interp_interpax, in_axes=(0, None, None))(rad, rad_grid, values)  # → (Nant,)
 
     # Generate all index combinations
     phi_idces = jnp.arange(Nphi)
@@ -124,7 +134,7 @@ def batched_fourier_amplitude_interp(rad, rad_grid, fft_grid):
     # Function to interpolate over 1 slice and 1 freq
     def interp_fn(freq_idx, pol_idx, phi_idx):
         values = fft_grid[:,phi_idx, freq_idx, pol_idx]       # shape: (Ngrid,)
-        return jax.vmap(cubic_interp, in_axes=(0, None, None))(rad, rad_grid, values)  # → (Nant,)
+        return jax.vmap(cubic_interp_interpax, in_axes=(0, None, None))(rad, rad_grid, values)  # → (Nant,)
 
     # Generate all index combinations
     phi_idces = jnp.arange(Nphi)

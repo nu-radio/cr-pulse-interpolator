@@ -114,7 +114,7 @@ for index in test_indices:
     # Roll original trace to centre it, matching the JAX output convention
     orig_trace_centered = np.roll(test_antenna_data[index, :, pol], Nsamples // 2)
 
-    (_, CC_optimized, delta_t, _) = demo_helper.get_crosscorrelation(interp_trace, orig_trace_centered)
+    (_, CC_optimized, delta_t) = demo_helper.get_crosscorrelation(interp_trace, orig_trace_centered)
     print('Normalised CC (optimised over dt) = %1.4f, time mismatch = %1.3f ns' % (CC_optimized, delta_t))
 
     demo_helper.plot_pulse_and_spectrum(
@@ -158,8 +158,10 @@ for all 250 test positions and both polarizations.
 
 The original traces are rolled by Nsamples//2 to match the centred JAX output.
 CC_optimized_timeshift is used so any residual timing offset does not penalise the CC.
+Also evaluate fluence error: (fluence_interpolated - fluence_coreas) / fluence_coreas
 """
 CC_values = np.zeros((nof_test_positions, 2))
+fluence_errors = np.zeros((nof_test_positions, 2))
 distances = np.zeros(nof_test_positions)
 
 for index in range(nof_test_positions):
@@ -169,11 +171,14 @@ for index in range(nof_test_positions):
     for pol in (0, 1):
         orig_trace_centered = np.roll(test_antenna_data[index, :, pol], Nsamples // 2)
         interp_trace = np.asarray(result['traces'][index, :, pol])
-        (_, CC_optimized, _, _) = demo_helper.get_crosscorrelation(interp_trace, orig_trace_centered)
+        (_, CC_optimized, _) = demo_helper.get_crosscorrelation(interp_trace, orig_trace_centered)
+        fluence_error = demo_helper.get_fluence_error(interp_trace, orig_trace_centered)
         CC_values[index, pol] = CC_optimized
+        fluence_errors[index, pol] = fluence_error
 
 print('\n')
 print('Mean CC pol 0 = %1.4f, pol 1 = %1.4f' % (np.mean(CC_values[:, 0]), np.mean(CC_values[:, 1])))
+print('Mean relative fluence error pol 0 = %1.2f %%, pol 1 = %1.2f %%' % (100.0 * np.mean(fluence_errors[:, 0]), 100.0 * np.mean(fluence_errors[:, 1])))
 
 plt.figure()
 plt.scatter(distances, CC_values[:, 0], label='pol 0')
@@ -184,3 +189,14 @@ plt.grid()
 plt.legend(loc='best')
 # plt.show()
 plt.savefig(os.path.join(fig_path, 'CC_vs_distance.png'), dpi=300, bbox_inches='tight')
+
+plt.figure()
+plt.scatter(distances, 100.0 * fluence_errors[:, 0], label='pol 0')
+plt.scatter(distances, 100.0 * fluence_errors[:, 1], label='pol 1')
+plt.axhline(0.0, c='k', ls='--', lw=1)
+plt.xlabel('Core distance [ m ]')
+plt.ylabel('Relative fluence error [ % ]')
+plt.grid()
+plt.legend(loc='best')
+# plt.show()
+plt.savefig(os.path.join(fig_path, 'fluence_error_vs_distance.png'), dpi=300, bbox_inches='tight')
