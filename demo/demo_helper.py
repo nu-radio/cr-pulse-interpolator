@@ -1,6 +1,7 @@
 # Separate module for cross-correlating and making a demo plot
 # Author: A. Corstanje, (a.corstanje@astro.ru.nl), 2023
 
+import os
 import h5py
 import numpy as np
 import matplotlib.pyplot as plt
@@ -35,8 +36,7 @@ def get_crosscorrelation(test_signal, orig_signal, upsampling_factor=10):
     """
     Get normalized cross-correlation between 'test_signal' and 'orig_signal', returned as 'CC_zeroshift'.
     Also returns: normalized cross-correlation optimized over time shift between the two signals;
-    time difference for which the cross-correlation is maximal;
-    relative energy difference
+    time difference for which the cross-correlation is maximal.
 
     Parameters
     ----------
@@ -66,17 +66,30 @@ def get_crosscorrelation(test_signal, orig_signal, upsampling_factor=10):
 
     delta_t = 0.1 * (1.0 / upsampling_factor) * (np.argmax(crosscorr) - np.argmax(autocorr)) # 0.1 ns per sample in original signal
 
-    # so delta_t is given in ns
+    return (CC_zeroshift, CC_optimized_timeshift, delta_t)
 
-    orig_energy = np.sum(orig_signal_upsampled**2)
-    test_energy = np.sum(test_signal_upsampled**2)
-    energy_rel_diff = (test_energy - orig_energy) / orig_energy
+def get_fluence_error(test_signal, orig_signal):
+    """
+    Calculate relative fluence error: (fluence_test - fluence_orig) / fluence_orig
 
-    return (CC_zeroshift, CC_optimized_timeshift, delta_t, energy_rel_diff)
+    Parameters
+    ----------
+    test_signal : time series, 1D array
+    orig_signal : time series, 1D array
+
+    Returns
+    -------
+    fluence_error : relative fluence difference as a fraction
+    """
+    orig_energy = np.sum(orig_signal**2)
+    test_energy = np.sum(test_signal**2)
+    fluence_error = (test_energy - orig_energy) / orig_energy
+
+    return fluence_error
 
 
 
-def plot_pulse_and_spectrum(orig_time_axis, orig_pulse, interpolated_time_axis, interpolated_pulse, x, y, cutoff_freq, pol):
+def plot_pulse_and_spectrum(orig_time_axis, orig_pulse, interpolated_time_axis, interpolated_pulse, x, y, cutoff_freq, pol, fig_path=None):
     """
     Plots an interpolated pulse together with a 'true' simulated pulse
 
@@ -93,11 +106,13 @@ def plot_pulse_and_spectrum(orig_time_axis, orig_pulse, interpolated_time_axis, 
     y : idem for y
     cutoff_freq : value of estimated cutoff frequency, for annotation only
     pol : polarization number
+    fig_path : str or None, default=None
+        If not None, path to save the figure; if None, the figure is shown interactively
     """
     radius = np.sqrt(x**2 + y**2)
     freqs = get_freq_axis(orig_pulse)
 
-    (CC_zeroshift, CC_optimized_timeshift, delta_t, energy_rel_diff) = get_crosscorrelation(orig_pulse, interpolated_pulse)
+    (CC_zeroshift, CC_optimized_timeshift, delta_t) = get_crosscorrelation(orig_pulse, interpolated_pulse)
 
     fig, ax = plt.subplots(figsize=(10.67, 4), nrows=1, ncols=2)
     ax1, ax2 = ax[0], ax[1]
@@ -125,9 +140,9 @@ def plot_pulse_and_spectrum(orig_time_axis, orig_pulse, interpolated_time_axis, 
     interp_pulse_powerspec = np.abs(np.fft.rfft(interpolated_pulse))**2
     ax2.plot(freqs, orig_pulse_powerspec, label='Orig pulse')
     ax2.plot(freqs, interp_pulse_powerspec, label='Interpolated pulse')
-    ax2.text(0.98, 0.40, 'Position x = %3.1f, y = %3.1f, r = %3.2f m, pol = %d' % (x, y, radius, pol), transform=plt.gca().transAxes, ha='right') #, va='right')
-    ax2.text(0.98, 0.30, 'CC = %1.5f, CC_max = %1.5f' % (CC_zeroshift, CC_optimized_timeshift), transform=plt.gca().transAxes, ha='right')
-    ax2.text(0.98, 0.20, 'delta_t = %1.2f ns, cutoff freq = %3.1f MHz' % (delta_t, cutoff_freq), transform=plt.gca().transAxes, ha='right')
+    ax2.text(0.98, 0.40, 'Position x = %3.1f, y = %3.1f, r = %3.2f m, pol = %d' % (x, y, radius, pol), transform=ax2.transAxes, ha='right')
+    ax2.text(0.98, 0.30, 'CC = %1.5f, CC_max = %1.5f' % (CC_zeroshift, CC_optimized_timeshift), transform=ax2.transAxes, ha='right')
+    ax2.text(0.98, 0.20, 'delta_t = %1.2f ns, cutoff freq = %3.1f MHz' % (delta_t, cutoff_freq), transform=ax2.transAxes, ha='right')
 
     #plt.yscale('log')
     ax2.grid()
@@ -138,6 +153,8 @@ def plot_pulse_and_spectrum(orig_time_axis, orig_pulse, interpolated_time_axis, 
     ax2.legend(loc='best')
 
     plt.show()
+    if fig_path is not None:
+        plt.savefig(os.path.join(fig_path, 'interpolation_demo_x%3.1f_y%3.1f_pol%d.png' % (x, y, pol)), dpi=300, bbox_inches='tight')
 
 
 def read_data_hdf5(filename):

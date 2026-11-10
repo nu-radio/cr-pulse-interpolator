@@ -1,11 +1,12 @@
 # Demo script of Fourier interpolation of pulse signals along simulated CR radio footprints
 # Author: A. Corstanje (a.corstanje@astro.ru.nl), 2023
 
+import os
 import numpy as np
 import matplotlib.pyplot as plt
 # plt.ion()
 
-import cr_pulse_interpolator.signal_interpolation_fourier as sigF 
+import cr_pulse_interpolator.signal_interpolation_fourier as sigF
 
 import demo_helper
 
@@ -17,6 +18,9 @@ antenna traces in shape (Nant, Nsamples, Npol), i.e., in this example (208+250, 
 """
 
 demo_filename = 'demo_shower.h5'
+fig_path = os.path.join(os.path.dirname(__file__), 'demo_images_signal')
+if not os.path.exists(fig_path):
+    os.makedirs(fig_path)
 (zenith, azimuth, xmax, footprint_pos_x, footprint_pos_y, test_pos_x, test_pos_y, footprint_antenna_data, test_antenna_data, footprint_time_axis, test_time_axis) = demo_helper.read_data_hdf5(demo_filename)
 
 plt.figure()
@@ -25,6 +29,7 @@ plt.scatter(test_pos_x, test_pos_y, c='r', marker='x')
 plt.gca().set_aspect('equal')
 plt.xlabel('Meters vxB')
 plt.ylabel('Meters vx(vxB)')
+plt.savefig(os.path.join(fig_path, 'antenna_positions.png'), dpi=300, bbox_inches='tight')
 
 nof_test_positions = test_pos_x.shape[0] # the number of test antennas, here 250
 azimuth_deg = (azimuth % (2*np.pi)) * 180.0/np.pi
@@ -67,14 +72,15 @@ for index in test_indices:
 
     #filtered_orig = demo_helper.do_filter_signal_lowpass(orig_pulse, this_cutoff_freq)
 
-    (CC_zeroshift, CC_optimized_timeshift, delta_t, energy_rel_diff) = demo_helper.get_crosscorrelation(orig_pulse, interpolated_pulse)
+    (CC_zeroshift, CC_optimized_timeshift, delta_t) = demo_helper.get_crosscorrelation(orig_pulse, interpolated_pulse)
     print('Normalized cross correlation (CC) = %1.4f, time mismatch = %1.3f ns' % (CC_zeroshift, delta_t))
 
     interpolated_time_axis = np.arange(len(interpolated_pulse)) * signal_interpolator.sampling_period + timings
     demo_helper.plot_pulse_and_spectrum(
         test_time_axis[index], orig_pulse,
         interpolated_time_axis, interpolated_pulse,
-        this_x, this_y, this_cutoff_freq, pol
+        this_x, this_y, this_cutoff_freq, pol,
+        fig_path=fig_path
     )
 
 """
@@ -107,13 +113,16 @@ plt.figure()
 plt.scatter(core_distances, time_mismatches)
 plt.xlabel('Core distance [ m ]')
 plt.ylabel('Start time mismatch [ ns ]')
+plt.savefig(os.path.join(fig_path, 'timing_mismatch_vs_distance.png'), dpi=300, bbox_inches='tight')
 
 
 """
 Evaluate cross-correlation between true and interpolated pulses
 for all 250 test positions, and for each of the 2 `on-sky' polarizations
+Also evaluate fluence error: (fluence_interpolated - fluence_coreas) / fluence_coreas
 """
 CC_values = np.zeros( (nof_test_positions, 2) )
+fluence_errors = np.zeros( (nof_test_positions, 2) )
 distances = np.zeros(nof_test_positions)
 for index in range(nof_test_positions):
     this_x, this_y = test_pos_x[index], test_pos_y[index]
@@ -130,12 +139,16 @@ for index in range(nof_test_positions):
 
         #filtered_orig = demo_helper.do_filter_signal_lowpass(orig_pulse, this_cutoff_freq)
 
-        (CC_zeroshift, CC_optimized_timeshift, delta_t, energy_rel_diff) = demo_helper.get_crosscorrelation(
+        (CC_zeroshift, CC_optimized_timeshift, delta_t) = demo_helper.get_crosscorrelation(
             orig_pulse[:, pol], np.roll(interpolated_pulse[:, pol], sample_offset)
+        )
+        fluence_error = demo_helper.get_fluence_error(
+            np.roll(interpolated_pulse[:, pol], sample_offset), orig_pulse[:, pol]
         )
         print('Normalized cross correlation (CC) = %1.4f, time mismatch = %1.3f ns' % (CC_zeroshift, delta_t))
 
         CC_values[index, pol] = CC_zeroshift
+        fluence_errors[index, pol] = fluence_error
         distances[index] = core_distance
 
 print('\n\n')
@@ -148,4 +161,16 @@ plt.xlabel('Core distance [ m ]')
 plt.ylabel('Normalized CC')
 plt.grid()
 plt.legend(loc='best')
-plt.show()
+# plt.show()
+plt.savefig(os.path.join(fig_path, 'CC_vs_distance.png'), dpi=300, bbox_inches='tight')
+
+plt.figure()
+plt.scatter(distances, 100.0 * fluence_errors[:, 0], label='pol 0')
+plt.scatter(distances, 100.0 * fluence_errors[:, 1], label='pol 1')
+plt.axhline(0.0, c='k', ls='--', lw=1)
+plt.xlabel('Core distance [ m ]')
+plt.ylabel('Relative fluence error [ % ]')
+plt.grid()
+plt.legend(loc='best')
+# plt.show()
+plt.savefig(os.path.join(fig_path, 'fluence_error_vs_distance.png'), dpi=300, bbox_inches='tight')
