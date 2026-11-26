@@ -4,6 +4,8 @@
 # See article: A. Corstanje et al. 2023, JINST 18 P09005, arXiv 2306.13514, doi 10.1088/1748-0221/18/09/P09005 
 # Please cite this when using code and/or methods in your analysis
 
+import bisect
+import math
 import numpy as np
 import scipy.interpolate as intp
 
@@ -141,13 +143,135 @@ class interp2d_fourier:
         self.angular_FFT /= float(length)  # normalize
         # Produce interpolator function, interpolating the FFT components as a function of radius
 
+        # Instance attribute, so that it survives pickling and is not overwritten by other grids
+        self._phi0 = type(self)._phi0
+
+        fill_value_orig = fill_value
         if fill_value is None:
             fill_value = (self.angular_FFT[0], np.zeros_like(self.angular_FFT[0]))
         self.interpolator_radius = intp.interp1d(
             self.radial_axis, self.angular_FFT, axis=0, kind=radial_method, fill_value=fill_value, bounds_error=False
         )  # Interpolates the Fourier components along the radial axis
 
-        return 
+        self._setup_fast_eval(radial_method, fill_value_orig)
+
+        return
+
+    def _setup_fast_eval(self, radial_method, fill_value):
+        """
+        Precompute what is needed for a fast evaluation in __call__.
+
+        interp1d with kind 'linear', 'slinear', 'quadratic', 'cubic' (or an integer order >= 1) is an
+        interpolating B-spline of order k (make_interp_spline). At any radius only k+1 B-spline basis
+        functions are nonzero. So we store the spline coefficients of the real cos/sin Fourier components,
+        and per call evaluate k+1 basis values and do one small matrix-vector product that also
+        performs the angular Fourier sum.
+        For other kinds or fill values, __call__ uses the original (slower) path.
+        """
+        self._fast = False
+        order = {'linear': 1, 'slinear': 1, 'quadratic': 2, 'cubic': 3}.get(radial_method, radial_method)
+        if not (isinstance(order, (int, np.integer)) and order >= 1):
+            return
+        if isinstance(fill_value, str) and fill_value == 'extrapolate':
+            self._fill_none = False
+        elif fill_value is None:
+            self._fill_none = True
+        else:
+            return
+
+        cos_c, sin_c = self.cos_sin_components(self.angular_FFT, self._n_value_dims)  # (Nradial, Nmodes, *value_shape)
+        Nradial = len(self.radial_axis)
+        self._n_modes = cos_c.shape[1]
+        cs_by_radius = np.concatenate((cos_c, sin_c), axis=1).reshape(Nradial, -1)  # (Nradial, 2 Nmodes * Nvalues)
+
+        spline = intp.make_interp_spline(self.radial_axis, cs_by_radius, k=order, axis=0)
+        Ncoef = spline.c.shape[0]
+        self._spl_k = order
+        self._spl_t = spline.t
+        # B-spline coefficients, shape (Ncoef, 2 Nmodes, Nvalues)
+        self._spl_c = np.ascontiguousarray(spline.c.reshape(Ncoef, 2 * self._n_modes, -1))
+        # Evaluates all basis functions at once (as a spline with identity coefficients)
+        self._spl_basis = intp.BSpline(spline.t, np.eye(Ncoef), order, extrapolate=True)
+        self._spl_t_list = [float(v) for v in spline.t]
+        self._modes = np.arange(self._n_modes, dtype=float)
+        self._fast = True
+
+    def _fast_call_scalar(self, x, y):
+        """
+        Same as _fast_call, for a single position given as Python / numpy scalars, with minimal overhead.
+        """
+        radius = math.hypot(x, y)
+        phi = math.atan2(y, x) - self._phi0
+        rmin, rmax = self.radial_axis[0], self.radial_axis[-1]
+        if self._fill_none:
+            if radius > rmax:
+                return np.zeros(self._value_shape)
+            radius = max(radius, rmin)
+
+        t, k = self._spl_t_list, self._spl_k
+        Ncoef = self._spl_c.shape[0]
+        i = min(max(bisect.bisect_right(t, radius) - 1, k), Ncoef - 1)
+
+        # Cox-de Boor: the k+1 nonzero B-spline basis values on knot interval i (also valid when extrapolating)
+        basis = [1.0] + [0.0] * k
+        left = [0.0] * (k + 1)
+        right = [0.0] * (k + 1)
+        for j in range(1, k + 1):
+            left[j] = radius - t[i + 1 - j]
+            right[j] = t[i + j] - radius
+            saved = 0.0
+            for m in range(j):
+                temp = basis[m] / (right[m + 1] + left[j - m])
+                basis[m] = saved + right[m + 1] * temp
+                saved = left[j - m] * temp
+            basis[j] = saved
+
+        angle = phi * self._modes
+        trig = np.concatenate((np.cos(angle), np.sin(angle)))
+        coeffs = np.multiply.outer(basis, trig).ravel()
+        result = coeffs @ self._spl_c[i - k:i + 1].reshape(coeffs.size, -1)
+
+        return result.reshape(self._value_shape)
+
+    def _fast_call(self, x, y, max_fourier_mode=None):
+        x = np.asarray(x, dtype=float)
+        y = np.asarray(y, dtype=float)
+        pos_shape = np.broadcast_shapes(x.shape, y.shape)
+        radius = np.sqrt(x ** 2 + y ** 2).reshape(-1)
+        phi = (np.arctan2(y, x) - self._phi0).reshape(-1)
+        Npos = len(radius)
+        k = self._spl_k
+        Ncoef = self._spl_c.shape[0]
+
+        r_eval = radius
+        if self._fill_none:  # constant below r_min, zero above r_max (as in interp1d with fill tuple)
+            r_eval = np.maximum(radius, self.radial_axis[0])
+
+        # Interval index as in scipy's B-spline evaluation (clamped for extrapolation), and the k+1 nonzero basis values
+        interval = np.clip(np.searchsorted(self._spl_t, r_eval, side='right') - 1, k, Ncoef - 1)
+        basis_all = self._spl_basis(r_eval)  # (Npos, Ncoef)
+        local_index = interval[:, None] + np.arange(-k, 1)  # (Npos, k+1)
+        basis = np.take_along_axis(basis_all, local_index, axis=1)
+
+        angle = phi[:, None] * np.arange(self._n_modes)  # (Npos, Nmodes)
+        trig = np.concatenate((np.cos(angle), np.sin(angle)), axis=1)  # (Npos, 2 Nmodes)
+        if max_fourier_mode is not None and max_fourier_mode + 1 < self._n_modes:
+            trig[:, max_fourier_mode + 1:self._n_modes] = 0.0
+            trig[:, self._n_modes + max_fourier_mode + 1:] = 0.0
+        coeffs = (basis[:, :, None] * trig[:, None, :]).reshape(Npos, -1)  # (Npos, (k+1) * 2 Nmodes)
+
+        if Npos == 1:
+            i = interval[0]
+            rows = self._spl_c[i - k:i + 1].reshape(-1, self._spl_c.shape[2])
+            result = (coeffs[0] @ rows)[None, :]
+        else:
+            rows = self._spl_c[local_index].reshape(Npos, coeffs.shape[1], -1)
+            result = np.einsum('pa,pav->pv', coeffs, rows)
+
+        if self._fill_none:
+            result[radius > self.radial_axis[-1]] = 0.0
+
+        return result.reshape(pos_shape + self._value_shape)
 
     def __call__(self, x, y, max_fourier_mode=None):
         """
@@ -163,6 +287,11 @@ class interp2d_fourier:
             cutoff for spatial frequencies along circles, i.e. do Fourier sum up to (incl.) this mode.
             Default None i.e. do all modes
         """
+        if getattr(self, '_fast', False):
+            if max_fourier_mode is None and np.ndim(x) == 0 and np.ndim(y) == 0:
+                return self._fast_call_scalar(x, y)
+            return self._fast_call(x, y, max_fourier_mode)
+
         radius = np.sqrt(x ** 2 + y ** 2)
         phi = np.arctan2(y, x) - self._phi0
 
@@ -206,3 +335,4 @@ class interp2d_fourier:
     def get_radial_axis(self):
 
         return self.radial_axis
+

@@ -5,6 +5,7 @@
 # Please cite this when using code and/or methods in your analysis
 
 import numpy as np
+import scipy.fft
 from scipy.signal import hilbert, resample
 import cr_pulse_interpolator.interpolation_fourier as interpF
 
@@ -579,7 +580,7 @@ class interp2d_signal:
             self.interpolators_arrival_times = interpF.interp2d_fourier(x, y, signals_start_times)
         else:
             self.interpolators_arrival_times = None
-
+        print('FASSSSST')
         if self.verbose:
             print('Done.')
 
@@ -619,55 +620,34 @@ class interp2d_signal:
             print('Method: %s' % self.method)
         self.nofcalls += 1
 
-        # change to self.Nfreqs, self.Npols
-        Nfreqs, Npols = self.Nfreqs, self.Npols # todo remove / change below
-
-        freqs = np.fft.rfftfreq(self.trace_length, d=self.sampling_period)
-        freqs /= 1.0e6  # in MHz
-        # TODO: Make self.freqs
-
-        # Set up reconstructed spectra, timings, phases at freq=0
-        abs_spectrum = np.zeros((self.trace_length // 2 + 1, Npols))
-        phasespectrum = np.zeros((self.trace_length // 2 + 1, Npols))
-        timings = np.zeros(Npols)
-        const_phases = np.zeros(Npols)
+        Nfreqs, Npols = self.Nfreqs, self.Npols
+        freqs = self.freqs  # in MHz
+        # Only the first Nfreqs channels (below `highfreq` given at init) have a nonzero amplitude.
+        # All per-frequency work below is done on this low band only; the rest of the spectrum stays zero.
+        freqs_low = freqs[0:Nfreqs]
 
         if self.method == 'timing':
             index_nearest = self.nearest_antenna_index(x, y)
             print('pos x = %3.2f, y = %3.2f: nearest antenna at x = %3.2f, y = %3.2f m' % (
                 x, y, self.pos_x[index_nearest], self.pos_y[index_nearest])
             )
-
-            phasespectrum = np.copy(self.phasespectrum_corrected[index_nearest])  # COPY !!!
             """
-            Do nearest-neighbor interpolation on remaining ('corrected') phases, which should be near zero, 
+            Do nearest-neighbor interpolation on remaining ('corrected') phases, which should be near zero,
             but do full interpolation on amplitude spectrum
             """
-
-            abs_interpolated = self.interpolator_abs_spectrum(x, y)   # (Nfreqs, Npols)
-            abs_spectrum[0:Nfreqs, :] = abs_interpolated # only first Nfreqs frequencies!
+            abs_low = self.interpolator_abs_spectrum(x, y)  # (Nfreqs, Npols)
 
             # Account for freq dependent timings, which are interpolated first to (x, y)
+            freq_dependent_timing = self.interpolators_freq_dependent_timing(x, y)  # (Nfreqs, Npols)
+            phase_low = self.phasespectrum_corrected[index_nearest, 0:Nfreqs, :] \
+                - 1.0e6 * freqs_low[:, None] * 2 * np.pi * freq_dependent_timing
 
-            freq_dependent_timing = self.interpolators_freq_dependent_timing(x, y)
-            for freq_channel in range(Nfreqs):
-                for pol in range(Npols):
-                    #this_timing = self.interpolators_freq_dependent_timing[pol, freq_channel](x, y)
-                    this_phaseshift = -1.0e6 * self.freqs[freq_channel] * 2 * np.pi * freq_dependent_timing[freq_channel, pol]
-                    phasespectrum[freq_channel, pol] += this_phaseshift
+        elif self.method == 'phasor':
+            abs_low = self.interpolator_abs_spectrum(x, y)  # (Nfreqs, Npols)
+            real_part = self.interpolator_cosphi(x, y)  # (Nfreqs, Npols)
+            imag_part = self.interpolator_sinphi(x, y)  # (Nfreqs, Npols)
+            phase_low = np.arctan2(imag_part, real_part)
 
-        elif self.method == 'phasor': 
-            abs_interpolated = self.interpolator_abs_spectrum(x, y)   # (Nfreqs, Npols)
-            real_part = self.interpolator_cosphi(x, y)                 # (Nfreqs, Npols)
-            imag_part = self.interpolator_sinphi(x, y)                 # (Nfreqs, Npols)
-
-            # Fill arrays
-            abs_spectrum[0:Nfreqs, :] = abs_interpolated # only first Nfreqs frequencies!
-
-            #phasespectrum[0:Nfreqs, :] = np.angle(re + 1j * im)
-            phasespectrum[0:Nfreqs, :] = np.arctan2(imag_part, real_part)
-            # faster than np.angle, apparently, no complex numbers created
-            
         else:
             raise ValueError('Unknown reconstruction method: %s' % self.method)
 
@@ -679,8 +659,6 @@ class interp2d_signal:
             # This should be a logging warning statement
             print('Trace arrival times were not set during init, only relative timings are returned!')
         if pulse_centered:
-            # We account for the time shift here, because the later loop is over all polarisations and
-            # then this operation would be applied multiple times
             time_delta = self.trace_length * 0.5 * self.sampling_period
             trace_start_time -= time_delta
         if not account_for_timing:
@@ -688,57 +666,60 @@ class interp2d_signal:
             # So it case we do not put them back in, we need to adjust the start times
             trace_start_time -= const_time_offset
             print('Relative timing between polarisations is not taken into account!')
-            # TODO: could make trace_start_time array of shape (Npol) and adjust each pol for timings?
 
-        # Apply the 30-80 MHz arrival times and phase constants, each interpolated to (x, y) first
-        #timings = self.interpolator_timing(x, y)
-        #const_phases = self.interpolator_constphase(x, y)
+        # Interpolate per-pol quantities: 30-80 MHz arrival times and phase constants
+        const_phases = self.interpolator_constphase(x, y)  # (Npols,)
 
-        # Interpolate per-pol quantities
-        timings = self.interpolator_timing(x, y)            # (Npols,)
-        const_phases = self.interpolator_constphase(x, y)   # (Npols,)
-
-        # Pulse centering
+        # Total time shift per polarization (pulse centering + arrival time or constant offset)
+        delay = np.zeros(Npols)
         if pulse_centered:
-            time_delta = self.trace_length * 0.5 * self.sampling_period
-            phasespectrum += -1.0e6 * freqs[:, None] * 2 * np.pi * time_delta
-
-        # Timing correction
+            delay += self.trace_length * 0.5 * self.sampling_period
         if account_for_timing:
-            phasespectrum += -1.0e6 * freqs[:, None] * 2 * np.pi * timings[None, :]
+            delay += self.interpolator_timing(x, y)
         else:
-            phasespectrum += -1.0e6 * freqs[:, None] * 2 * np.pi * const_time_offset
+            delay += const_time_offset
 
-        # Constant phase
-        phasespectrum += const_phases[None, :]
-        
-        # Wrap into (-pi, pi) where needed, to tidy up
-        phasespectrum = self.phase_wrap(phasespectrum)
+        phase_low += -1.0e6 * 2 * np.pi * freqs_low[:, None] * delay[None, :] + const_phases[None, :]
+
         """
-        Set frequency channels with negative abs-amplitude to 0. This can arise sometimes when 
+        Set frequency channels with negative abs-amplitude to 0. This can arise sometimes when
         Fourier-interpolating abs-amplitudes around a circle. Throw warning when this is needed.
         """
-        indices_negative = np.where(abs_spectrum < 0)
-        nof_negative = len(indices_negative[0])
-
+        negative = abs_low < 0
+        nof_negative = np.count_nonzero(negative)
         if nof_negative > 50:
             print('warning: negative values in abs_spectrum found: %d times. Setting to zero.' % nof_negative)
-            abs_spectrum[indices_negative] = 0.0
+            abs_low[negative] = 0.0
+
         """
         Filter to bandwidth up to local cutoff frequency if desired, otherwise up to high frequency limit
         """
-        for pol in range(Npols):
-            high_cutoff = self.interpolator_cutoff_freq(x, y)[pol] if filter_up_to_cutoff else highfreq
-
-            filter_indices = np.where((freqs < lowfreq) | (freqs > high_cutoff))
-            abs_spectrum[filter_indices, pol] *= 0.0
+        if filter_up_to_cutoff:
+            high_cutoff = self.interpolator_cutoff_freq(x, y)[None, :]  # (1, Npols)
+        else:
+            high_cutoff = highfreq
+        filter_out = (freqs_low[:, None] < lowfreq) | (freqs_low[:, None] > high_cutoff)  # (Nfreqs, 1 or Npols)
+        abs_low = np.where(filter_out, 0.0, abs_low)
 
         # Produce reconstructed spectrum and time series
-        spectrum = abs_spectrum * np.exp(1.0j * phasespectrum)
+        spectrum = np.zeros((self.Nfreqs_full, Npols), dtype=complex)
+        spectrum[0:Nfreqs] = abs_low * np.exp(1.0j * phase_low)
 
-        timeseries = np.fft.irfft(spectrum, axis=0)
+        timeseries = scipy.fft.irfft(spectrum, axis=0)
 
         if full_output:
+            # Full-length spectra, as before; only computed when asked for
+            abs_spectrum = np.zeros((self.Nfreqs_full, Npols))
+            abs_spectrum[0:Nfreqs] = abs_low
+            if self.method == 'timing':
+                phasespectrum = np.copy(self.phasespectrum_corrected[index_nearest])
+            else:
+                phasespectrum = np.zeros((self.Nfreqs_full, Npols))
+            phasespectrum += -1.0e6 * 2 * np.pi * freqs[:, None] * delay[None, :] + const_phases[None, :]
+            phasespectrum[0:Nfreqs] = phase_low
+            phasespectrum = self.phase_wrap(phasespectrum)
+
             return timeseries, trace_start_time, abs_spectrum, phasespectrum
         else:
             return timeseries
+
